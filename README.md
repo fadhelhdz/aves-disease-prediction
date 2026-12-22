@@ -1,149 +1,114 @@
-# Chicken-Disease-Classification--Project
+# Aves Disease Prediction
 
+Binary image classifier that predicts whether a chicken fecal image shows coccidiosis or a healthy bird. It fine-tunes a VGG16 model in a DVC pipeline and serves predictions through a small Flask app.
 
-## Workflows
+## Architecture
 
-1. Update config.yaml
-2. Update secrets.yaml [Optional]
-3. Update params.yaml
-4. Update the entity
-5. Update the configuration manager in src config
-6. Update the components
-7. Update the pipeline 
-8. Update the main.py
-9. Update the dvc.yaml
+- **Model:** VGG16 with ImageNet weights and the classifier head removed. All convolutional layers are frozen, and the output feeds a Flatten layer and a two-class softmax Dense layer. Inputs are 224×224 RGB images scaled to [0, 1].
+- **Pipeline:** four DVC stages defined in `dvc.yaml`:
+  1. `data_ingestion` downloads and extracts the image archive.
+  2. `prepare_base_model` builds and compiles the VGG16 model.
+  3. `training` trains with augmentation on an 80/20 split.
+  4. `evaluation` scores the held-out 20% and writes `scores.json`.
+- **Serving:** `app.py` serves an upload page (`templates/index.html`) and a JSON `/predict` endpoint. The endpoint takes a base64-encoded image and returns the predicted class and its confidence.
+- **Deployment:** a Dockerfile and a manually triggered GitHub Actions workflow. The workflow fetches the trained model, builds an image, pushes it to Amazon ECR, and runs it on a self-hosted EC2 runner.
 
+## Implementation
 
-# How to run?
-### STEPS:
+| Path | Purpose |
+| --- | --- |
+| `src/cnnClassifier/components/` | Data ingestion, base model preparation, callbacks, training and evaluation |
+| `src/cnnClassifier/pipeline/stage_0*.py` | Entry points for the DVC stages |
+| `src/cnnClassifier/pipeline/predict.py` | Inference: loads the model once and applies the training preprocessing |
+| `src/cnnClassifier/config/configuration.py` | Builds typed stage configs from `config/config.yaml` and `params.yaml` |
+| `research/` | Notebooks used to develop each stage |
+| `app.py` | Flask app with `/`, `/predict` and an opt-in `/train` route |
+| `.github/workflows/main.yaml` | Build, push to ECR and deploy (manual trigger only) |
 
-Clone the repository
+Training parameters are in `params.yaml`:
+- 10 epochs
+- batch size 16
+- SGD with learning rate 0.01
+- augmentation: rotation, shifts, shear, zoom and horizontal flip
+
+## Setup
+
+Requires Python 3.8–3.11; Python 3.11 is recommended and matches the Docker image. The model was trained with TensorFlow 2.13, which the pins match.
 
 ```bash
-https://github.com/entbappy/Chicken-Disease-Classification--Project
-```
-### STEP 01- Create a conda environment after opening the repository
-
-```bash
-conda create -n cnncls python=3.8 -y
-```
-
-```bash
-conda activate cnncls
-```
-
-
-### STEP 02- install the requirements
-```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows; use source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 ```
 
+The trained model `artifacts/training/model.h5` is a DVC output and is not stored in Git. No DVC remote is configured, so copy an existing checkpoint into place or rebuild it with the pipeline.
+
+Predict a single image:
 
 ```bash
-# Finally run the following command
+python src/cnnClassifier/pipeline/predict.py inputImage.jpg
+```
+
+Run the web app on http://localhost:8080:
+
+```bash
 python app.py
 ```
 
-Now,
+Run the pipeline. DVC needs a newer `typing-extensions` than TensorFlow 2.13 allows, so install it as a separate tool with pipx. Run it with the project environment active, because each stage uses that environment's `python`. A full run downloads about 12 MB of images and trains VGG16:
+
 ```bash
-open up you local host and port
+pipx install "dvc>=3,<4"
+dvc repro                            # all stages
+dvc repro --single-item evaluation   # re-score an existing model only
 ```
 
+`requirements-dev.txt` adds the notebook and plotting packages used in `research/`. On Windows it needs Python 3.9 or newer.
 
-### DVC cmd
+The `/train` route runs `dvc repro` and is disabled unless the app is started with `ENABLE_TRAIN_ROUTE=1`. If the model file is missing, `/predict` returns HTTP 503.
 
-1. dvc init
-2. dvc repro
-3. dvc dag
+### Docker
 
+The image bundles the trained model. The build fails if `artifacts/training/model.h5` is not present, so copy the model into place first.
 
+```bash
+docker build -t aves-disease-prediction:local .
+docker run --rm -p 8080:8080 aves-disease-prediction:local
+```
 
-# AWS-CICD-Deployment-with-Github-Actions
+### Deployment workflow
 
-## 1. Login to AWS console.
+The workflow is started manually. It reads the model location from a `MODEL_URL` repository secret, which must be an HTTPS URL, and only downloads over HTTPS. Use a short-lived presigned URL and update the secret before each run, because anyone holding a presigned URL can download the file. The workflow stops if the model's MD5 does not match `dvc.lock`. It then builds the image, pushes it to Amazon ECR, and runs it on a self-hosted runner.
 
-## 2. Create IAM user for deployment
+## Results
 
-	#with specific access
+These results come from the held-out 20% split: 78 images, 39 per class. The images are the ones Keras holds out with `validation_split=0.2`. The model saw none of them during training.
 
-	1. EC2 access : It is virtual machine
+| Metric | Value |
+| --- | --- |
+| Accuracy | 88.5% |
+| Loss | 0.947 |
 
-	2. ECR: Elastic Container registry to save your docker image in aws
+The training set is 312 images (156 per class).
 
+## Limitations
 
-	#Description: About the deployment
+- **Small dataset:** 390 images in total, and the validation set is the only held-out data. There is no separate test set, so the reported accuracy is a rough estimate.
+- **Fixed split:** the split comes from file order within each class folder rather than a random seed. Results have not been averaged over repeated splits.
+- **Two classes only:** the source dataset also covers Salmonella and Newcastle disease. This model has not been trained on those classes, so it will label any input as one of its two classes.
+- **Not for diagnosis:** this is a learning project and not a veterinary diagnostic tool.
+- **Model storage:** the model is not published. Without a DVC remote, reproducing it requires running the pipeline.
+- **Deployment untested here:** the AWS workflow needs repository secrets (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ECR_LOGIN_URI`, `ECR_REPOSITORY_NAME`, `MODEL_URL`) and a self-hosted runner. It has never been run. The Docker image has been built and tested locally only.
 
-	1. Build docker image of the source code
+## Credits and Licenses
 
-	2. Push your docker image to ECR
-
-	3. Launch Your EC2 
-
-	4. Pull Your image from ECR in EC2
-
-	5. Lauch your docker image in EC2
-
-	#Policy:
-
-	1. AmazonEC2ContainerRegistryFullAccess
-
-	2. AmazonEC2FullAccess
-
-	
-## 3. Create ECR repo to store/save docker image
-    - Save the URI: 017820692622.dkr.ecr.ap-southeast-2.amazonaws.com/aves
-
-	
-## 4. Create EC2 machine (Ubuntu) 
-
-## 5. Open EC2 and Install docker in EC2 Machine:
-	
-	
-	#optinal
-
-	sudo apt-get update -y
-
-	sudo apt-get upgrade
-	
-	#required
-
-	curl -fsSL https://get.docker.com -o get-docker.sh
-
-	sudo sh get-docker.sh
-
-	sudo usermod -aG docker ubuntu
-
-	newgrp docker
-	
-# 6. Configure EC2 as self-hosted runner:
-    setting>actions>runner>new self hosted runner> choose os> then run command one by one
-
-
-# 7. Setup github secrets:
-
-    AWS_ACCESS_KEY_ID=
-
-    AWS_SECRET_ACCESS_KEY=
-
-    AWS_REGION = us-east-1
-
-    AWS_ECR_LOGIN_URI = demo>>  566373416292.dkr.ecr.ap-south-1.amazonaws.com
-
-    ECR_REPOSITORY_NAME = simple-app
-
-
-## Run from terminal:
-
-docker build -t chickenapp.azurecr.io/chicken:latest .
-
-docker login chickenapp.azurecr.io
-
-docker push chickenapp.azurecr.io/chicken:latest
-
-
-## Deployment Steps:
-
-1. Build the Docker image of the Source Code
-2. Push the Docker image to Container Registry
-3. Launch the Web App Server in Azure 
-4. Pull the Docker image from the container registry to Web App server and run 
+- **Code:** based on the guided MLOps exercise [Chicken-Disease-Classification--Project](https://github.com/entbappy/Chicken-Disease-Classification--Project) by Bappy Ahmed. It provided the project template, pipeline components, Flask app, web page, Dockerfile and workflow. The code is used under the MIT License, kept in [LICENSE](LICENSE). My changes:
+  - training for 10 epochs instead of 1
+  - hosting the dataset archive in my own repository
+  - scoring only the held-out split
+  - fixing the inference preprocessing to match training
+  - hardening the Flask endpoints
+  - pinning dependencies
+  - making deployment a manual step
+- **Data:** the 390-image archive is a subset of the images distributed with the exercise. The file names (`cocci.N.jpg`, `healthy.N.jpg`) match the [Machine Learning Dataset for Poultry Diseases Diagnostics](https://doi.org/10.5281/zenodo.4628934) by Machuve et al. (2021), released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **Model weights:** VGG16 ImageNet weights come from Keras Applications.

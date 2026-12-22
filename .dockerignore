@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+venv
+.env
+.env.*
+.dvc/
+logs
+research
+artifacts/data_ingestion
+artifacts/prepare_base_model
+artifacts/prepare_callbacks
+**/__pycache__
+*.egg-info

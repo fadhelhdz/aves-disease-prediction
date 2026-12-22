@@ -9,9 +9,11 @@ class Evaluation:
         self.config = config
     
     def _valid_generator(self):
+        # Use the same split as training so only the held-out 20% is scored;
+        # a larger fraction would include images the model was trained on
         datagenerator_kwargs = dict(
             rescale = 1./255,
-            validation_split=0.30
+            validation_split=0.20
         )
 
         dataflow_kwargs = dict(

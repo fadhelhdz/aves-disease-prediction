@@ -99,6 +99,10 @@ stages:
       hash: md5
       md5: ab66134f4b7a904aaa30ab1bcc70723c
       size: 804
+    - path: src/cnnClassifier/components/evaluation.py
+      hash: md5
+      md5: 5914f7e3ee83be68c3bda28e8eb45512
+      size: 1658
     - path: src/cnnClassifier/pipeline/stage_04_evaluation.py
       hash: md5
       md5: 1c2bbf3e341f4e8e6c7d1d34a0400ae3
@@ -113,5 +117,5 @@ stages:
     outs:
     - path: scores.json
       hash: md5
-      md5: fa8162af1ead5113301a973901fa120d
+      md5: 414bf3d21eb60a43c1f37bab3a3eab9c
       size: 73

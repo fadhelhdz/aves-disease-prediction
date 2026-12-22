@@ -1,11 +1,8 @@
 name: workflow
 
+# Manual only: a push no longer builds, pushes, or deploys anything to AWS
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'README.md'
+  workflow_dispatch:
 
 permissions:
   id-token: write
@@ -44,6 +41,23 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
 
+      - name: Download trained model
+        env:
+          MODEL_URL: ${{ secrets.MODEL_URL }}
+        run: |
+          case "$MODEL_URL" in
+            https://*) ;;
+            *) echo "The MODEL_URL secret must be set to an https:// URL" >&2; exit 1 ;;
+          esac
+          mkdir -p artifacts/training
+          curl -fsSL --proto '=https' --tlsv1.2 "$MODEL_URL" -o artifacts/training/model.h5
+          expected=$(awk '/path: artifacts\/training\/model.h5/{f=1} f&&/md5:/{print $2; exit}' dvc.lock)
+          actual=$(md5sum artifacts/training/model.h5 | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "Model md5 $actual does not match dvc.lock ($expected)" >&2
+            exit 1
+          fi
+
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v1
@@ -60,7 +74,7 @@ jobs:
           # be deployed to ECS.
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          echo "::set-output name=image::$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_OUTPUT"
           
           
   Continuous-Deployment:
@@ -92,7 +106,7 @@ jobs:
        
       - name: Run Docker Image to serve users
         run: |
-         docker run -d -p 8080:8080 --name=cnncls -e 'AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }}' -e 'AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }}' -e 'AWS_REGION=${{ secrets.AWS_REGION }}'  ${{secrets.AWS_ECR_LOGIN_URI}}/${{ secrets.ECR_REPOSITORY_NAME }}:latest
+         docker run -d -p 8080:8080 --name=cnncls ${{secrets.AWS_ECR_LOGIN_URI}}/${{ secrets.ECR_REPOSITORY_NAME }}:latest
       - name: Clean previous images and containers
         run: |
          docker system prune -f
